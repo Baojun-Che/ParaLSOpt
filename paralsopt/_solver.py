@@ -2,14 +2,17 @@
 
 from collections.abc import Callable
 from numbers import Integral
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
 
 from ._evaluate import Evaluator, vector
 from ._jacobian import fit, offsets
-from ._trust_region import broyden_update, solve_step
-from ._types import Iteration, Result, TrustRegionOptions, finite
+from ._trust_region import broyden_update, reuse_score, solve_step, tangent_score
+from ._types import Iteration, Result, ReuseDecision, TrustRegionOptions, finite
+
+_REUSE_CHECK_INTERVAL = 6
 
 _MESSAGES = {
     "target": "An evaluated point reached the requested sum of squares.",
@@ -66,7 +69,7 @@ def least_squares(
     diff_step: float | None = None,
     samples: int | None = None,
     trust_region: TrustRegionOptions | None = None,
-    max_model_uses: int = 6,
+    max_model_uses: int | Literal["adaptive", "guarded"] = "guarded",
     max_rejections: int = 2,
     workers: int = 1,
     seed: int | None = 0,
@@ -86,8 +89,12 @@ def least_squares(
     samples overrides the number of simplex or isotropic probes. The two UKI
     rules use fixed isotropic point sets, without a Kalman update.
 
-    Each model can serve max_model_uses trials (including its first use).
-    max_rejections consecutive failures also trigger rebuilding. Only probe
+    An integer max_model_uses limits trials per model (including its first).
+    With 'adaptive', every six trials the predicted reduction of the next
+    candidate is tested for sensitivity to the latest secant correction.
+    The default 'guarded' also checks transverse drift since the last full build.
+    See Result.reuse_decisions for the checks. In all modes,
+    max_rejections consecutive failures trigger rebuilding. Only probe
     batches use workers threads. seed controls the random sampling methods.
     max_nfev includes every residual evaluation, even partial batches.
 
@@ -103,7 +110,12 @@ def least_squares(
     scale = vector(x_scale, "x_scale", scalar=True)
     if scale.size not in (1, x.size) or np.any(scale <= 0):
         raise ValueError("x_scale must be positive and scalar or match x0")
-    _check_int(max_model_uses, "max_model_uses")
+    adaptive = isinstance(max_model_uses, str)
+    if adaptive and max_model_uses not in ("adaptive", "guarded"):
+        raise ValueError("max_model_uses must be a positive integer, 'adaptive' or 'guarded'")
+    if not adaptive:
+        _check_int(max_model_uses, "max_model_uses")
+    guarded = max_model_uses == "guarded"
     _check_int(max_rejections, "max_rejections")
     _check_int(workers, "workers")
     _check_int(max_nfev, "max_nfev")
@@ -119,6 +131,9 @@ def least_squares(
     rng = np.random.default_rng(seed)
     radius = tr.initial_radius
     history = []
+    decisions = []
+    pending = None
+    anchor = None
     njev = uses = rejections = 0
     ev = Evaluator(fun, workers, max_nfev)
 
@@ -129,6 +144,7 @@ def least_squares(
             nfev=ev.nfev, njev=njev, nit=len(history),
             success=status in ("target", "gtol", "xtol"),
             status=status, message=_MESSAGES[status], history=tuple(history),
+            reuse_decisions=tuple(decisions),
         )
 
     def hit():
@@ -143,6 +159,7 @@ def least_squares(
             if not np.all(np.isfinite(z)):
                 return finish("numerical")
             if uses == 0:
+                pending = None
                 rejections = 0
                 try:
                     design = offsets(
@@ -166,6 +183,9 @@ def least_squares(
                 except np.linalg.LinAlgError:
                     return finish("numerical")
                 njev += 1
+                if guarded:
+                    # broyden_update returns a new array and never mutates B.
+                    anchor = B
 
             grad = float(np.linalg.norm(B.T @ r, ord=np.inf))
             if gtol is not None and grad <= gtol:
@@ -194,6 +214,20 @@ def least_squares(
                     uses = 0
                     continue
                 return finish("xtol" if small else "numerical")
+
+            if pending is not None:
+                # The current intercept r and the candidate stay fixed. A
+                # failed check discards the candidate without evaluating it.
+                prediction = r + change
+                score = reuse_score(*pending, displacement, prediction, pred, tr.accept)
+                tangent = (tangent_score(B, anchor, displacement, prediction, pred, tr.accept)
+                           if guarded else None)
+                pending = None
+                decision = ReuseDecision(ev.nfev, njev, uses, score, tangent)
+                decisions.append(decision)
+                if not decision.extended:
+                    uses = 0
+                    continue
 
             trial_r, trial_rss = ev.single(trial)
             actual = float((r - trial_r) @ (r + trial_r))
@@ -226,12 +260,14 @@ def least_squares(
                 return finish("min_radius")
             if not ev.remaining:
                 break
-            if uses >= max_model_uses or rejections >= max_rejections:
+            if rejections >= max_rejections or (not adaptive and uses >= max_model_uses):
                 uses = 0
             else:
                 # Even a rejected trial gives a measured directional change.
                 try:
                     B = broyden_update(B, displacement, delta_r)
+                    if adaptive and uses % _REUSE_CHECK_INTERVAL == 0:
+                        pending = displacement, delta_r - change
                 except np.linalg.LinAlgError:
                     uses = 0
         return finish("max_nfev")

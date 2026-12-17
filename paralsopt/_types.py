@@ -61,6 +61,31 @@ class Iteration:
 
 
 @dataclass(frozen=True)
+class ReuseDecision:
+    """Check made before spending a residual call on the next candidate.
+
+    model_use counts completed trials since this model was built. The
+    directional score measures sensitivity to the last correction. The
+    optional tangent score measures drift since the last complete build.
+    Either score above one (including infinity) requests a rebuild.
+    """
+
+    nfev: int
+    model_id: int
+    model_use: int
+    directional: float
+    tangent: float | None = None
+
+    @property
+    def score(self) -> float:
+        return self.directional if self.tangent is None else max(self.directional, self.tangent)
+
+    @property
+    def extended(self) -> bool:
+        return self.score <= 1.0
+
+
+@dataclass(frozen=True)
 class Result:
     """Best evaluated point, last accepted center, accounting and exit reason."""
 
@@ -77,3 +102,4 @@ class Result:
     status: str
     message: str
     history: tuple[Iteration, ...]
+    reuse_decisions: tuple[ReuseDecision, ...] = ()

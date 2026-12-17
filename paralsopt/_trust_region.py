@@ -133,3 +133,50 @@ def broyden_update(B, step, change) -> np.ndarray:
     if not np.isfinite(updated).all():
         raise np.linalg.LinAlgError("Nonfinite secant update")
     return updated
+
+
+def reuse_score(step, defect, candidate, prediction, reduction, accept) -> float:
+    """Worst predicted RSS increase over the latest rank-one perturbation.
+
+    At the current center and fixed candidate, perturb the corrected matrix
+    by theta times the last correction, |theta| <= 1. The residual changes by
+    theta*w. Its squared norm is convex in theta, hence an endpoint attains
+    the maximum. Divide the increase by the available acceptance margin.
+    This measures sensitivity of the model, not the true nonlinear error.
+    """
+    length = math.hypot(*step)
+    margin = (1.0 - accept) * reduction
+    if not (0.0 < length < math.inf and 0.0 < margin < math.inf):
+        return math.inf
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore", under="ignore"):
+        w = (defect / length) * ((step / length) @ candidate)
+        score = (2.0 * abs(prediction @ w) + w @ w) / margin
+    return float(score) if math.isfinite(score) else math.inf
+
+
+def tangent_score(B, anchor, candidate, prediction, reduction, accept) -> float:
+    """Largest change of the RSS first variation transverse to the candidate.
+
+    At a common predicted residual q, compare v -> 2*q.T @ B @ v for
+    B and the last full build. Maximize the absolute difference over
+    v perpendicular to the candidate and no longer than the candidate.
+    This is a local sensitivity, not a finite-step improvement estimate.
+    """
+    length = math.hypot(*candidate)
+    margin = (1.0 - accept) * reduction
+    if not (0.0 < length < math.inf and 0.0 < margin < math.inf):
+        return math.inf
+    if candidate.size == 1:
+        return 0.0
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore", under="ignore"):
+        direction = candidate / length
+        # Two matrix-vector products avoid materializing a third m-by-n array.
+        drift = B.T @ prediction - anchor.T @ prediction
+        orthogonal = drift - (drift @ direction) * direction
+        value = math.hypot(*orthogonal)
+    if not math.isfinite(value):
+        return math.inf
+    try:
+        return _product_ratio(length, value, margin, factor=2.0)
+    except np.linalg.LinAlgError:
+        return math.inf

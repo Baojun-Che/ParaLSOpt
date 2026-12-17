@@ -12,12 +12,17 @@ def rosenbrock(x):
     return np.concatenate((10 * (x[1:] - x[:-1] ** 2), 1 - x[:-1]))
 
 
+def parse_uses(value):
+    return value if value in ("adaptive", "guarded") else int(value)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dim", type=int, default=10)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--uses", type=int, default=6)
+    parser.add_argument("--uses", type=parse_uses, default="guarded",
+                        help="positive integer, adaptive or guarded (default: guarded)")
     parser.add_argument("--target", type=float, default=1e-6)
     parser.add_argument("--budget", type=int, default=5000)
     args = parser.parse_args()

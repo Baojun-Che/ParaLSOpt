@@ -5,6 +5,9 @@ import pytest
 
 from paralsopt import TrustRegionOptions, least_squares
 
+# These trajectory fixtures intentionally use the half-unit trust region.
+HALF_UNIT = TrustRegionOptions(initial_radius=0.5, max_radius=0.5)
+
 
 @pytest.mark.parametrize(
     "jac, options, probes",
@@ -28,7 +31,8 @@ def test_one_model_solves_affine_problem(jac, options, probes):
     def residual(x):
         return matrix @ (x - solution)
 
-    result = least_squares(residual, [0, 0], jac=jac, x_scale=[2, 0.5], **options)
+    result = least_squares(residual, [0, 0], jac=jac, x_scale=[2, 0.5],
+                           trust_region=HALF_UNIT, **options)
     assert result.success and result.status == "target"
     assert result.nit == result.njev == 1
     assert result.nfev == 1 + probes + 1
@@ -95,6 +99,7 @@ def test_probe_hits_target_before_first_trial():
 def test_second_step_uses_secant_slope_on_a_quadratic():
     result = least_squares(
         lambda x: x[0] ** 2 - 2, [1], diff_step=0.25,
+        trust_region=HALF_UNIT,
         callback=lambda row: row.model_use == 2,
     )
     first = 1 + 1 / 2.25
@@ -123,7 +128,8 @@ def test_callback_sees_reused_model_and_radius_expansion():
 
 
 def test_rejection_shrinks_radius_and_preserves_center():
-    result = least_squares(rosenbrock, [0, 0], callback=lambda row: True)
+    result = least_squares(rosenbrock, [0, 0], callback=lambda row: True,
+                           trust_region=HALF_UNIT)
     (row,) = result.history
     assert not row.accepted and row.next_radius < row.radius
     np.testing.assert_array_equal(result.center, [0, 0])
@@ -155,7 +161,7 @@ def test_invalid_residual_and_worker_exception():
 
 def test_rejected_trial_changes_the_next_direction():
     # Without a secant correction the second trial would still follow the x-axis.
-    result = least_squares(rosenbrock, [0, 0], max_nfev=5)
+    result = least_squares(rosenbrock, [0, 0], max_nfev=5, trust_region=HALF_UNIT)
     first, second = result.history
     assert not first.accepted and second.accepted
     assert first.model_id == second.model_id == 1
@@ -167,7 +173,7 @@ def test_rejected_trial_changes_the_next_direction():
 def test_flat_rejected_secant_is_rebuilt_before_stationarity():
     # r(0) = r(0.5) but the fresh derivative at zero is nonzero.
     result = least_squares(lambda x: 1 - 2*x + 4*x**2, [0], diff_step=0.25,
-                           max_nfev=5)
+                           max_nfev=5, trust_region=HALF_UNIT)
     assert result.njev == 2 and result.nit == 2
     assert result.history[-1].accepted
     assert result.center_rss == pytest.approx(0.75**2)
@@ -180,7 +186,7 @@ def test_stationary_nonzero_residual_does_not_claim_target():
 
 
 def test_rejection_at_floor_and_small_fresh_step():
-    tr = TrustRegionOptions(min_radius=0.25)
+    tr = TrustRegionOptions(min_radius=0.25, initial_radius=0.5, max_radius=0.5)
     result = least_squares(rosenbrock, [0, 0], trust_region=tr)
     assert result.status == "min_radius" and not result.success
     result = least_squares(lambda x: x + 1e-7, [0], target=None, xtol=1e-6)
@@ -203,7 +209,7 @@ def test_uki_uses_the_same_radius_after_a_move(jac):
         return x - 5
 
     result = least_squares(residual, [0], jac=jac, diff_step=0.2,
-                           max_model_uses=2, max_nfev=7)
+                           max_model_uses=2, max_nfev=7, trust_region=HALF_UNIT)
     assert result.nit == 2 and result.center[0] == pytest.approx(1)
     for first in (1, 5):
         assert abs(calls[first + 1][0] - calls[first][0]) == pytest.approx(0.4)

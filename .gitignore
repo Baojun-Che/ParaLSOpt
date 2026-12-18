@@ -11,7 +11,7 @@ report/*.out
 report/*.synctex.gz
 report/*.toc
 /doc/
-/codex_test/
+codex_test/
 /dfo-compare/
 figures/
-report/plot_benchmarks.py
+report/plot_benchmarks.py 

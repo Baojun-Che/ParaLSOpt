@@ -16,10 +16,14 @@ def finite(value, name, *, positive=False):
 
 @dataclass(frozen=True)
 class TrustRegionOptions:
-    """Radii refer to Euclidean distances in coordinates z = x / x_scale."""
+    """Radii in z = x / x_scale. None selects a problem-dependent radius.
 
-    initial_radius: float = 0.5
-    max_radius: float = 0.5
+    If max_radius is omitted, max_radius_factor multiplies the initial radius.
+    Explicitly supplying both radii overrides the automatic choices.
+    """
+
+    initial_radius: float | None = None
+    max_radius: float | None = None
     min_radius: float = 1e-10
     accept: float = 0.1
     shrink_at: float = 0.25
@@ -27,11 +31,17 @@ class TrustRegionOptions:
     boundary: float = 0.8
     shrink: float = 0.5
     expand: float = 2.0
+    max_radius_factor: float = 10.0
 
     def __post_init__(self):
         for name, value in vars(self).items():
+            if name in ("initial_radius", "max_radius") and value is None:
+                continue
             finite(value, name)
-        if not 0 < self.min_radius <= self.initial_radius <= self.max_radius:
+        if self.max_radius_factor < 1:
+            raise ValueError("max_radius_factor must be at least 1")
+        start = self.min_radius if self.initial_radius is None else self.initial_radius
+        if not 0 < self.min_radius <= start or (self.max_radius is not None and start > self.max_radius):
             raise ValueError("require 0 < min_radius <= initial_radius <= max_radius")
         if not 0 <= self.accept <= self.shrink_at < self.expand_at <= 1:
             raise ValueError("require 0 <= accept <= shrink_at < expand_at <= 1")

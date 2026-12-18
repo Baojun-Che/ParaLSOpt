@@ -69,8 +69,18 @@ def fit(offsets, changes, jac):
     if jac in ("fd", "uki2"):
         widths = np.diag(offsets[:n])
         if len(offsets) == 2 * n:
-            widths = widths - np.diag(offsets[n:])
-            changes = changes[:n] - changes[n:]
+            other = np.diag(offsets[n:])
+            # When a reflected central pair is on the same side, differentiate
+            # its quadratic interpolant through the center. A coincident
+            # center (one ULP of room) leaves a one-sided first difference.
+            paired = ((np.signbit(widths) == np.signbit(other)) & (widths != 0)
+                      & (other != 0) & (widths != other))
+            delta = changes[:n] - changes[n:]
+            if paired.any():
+                a, b = widths[paired, None], other[paired, None]
+                delta[paired] = (a / b) * changes[n:][paired] - (b / a) * changes[:n][paired]
+            widths = widths - other
+            changes = delta
         if np.any(widths == 0):
             raise np.linalg.LinAlgError("A finite difference rounded to zero")
         return changes.T / widths

@@ -4,7 +4,7 @@ import argparse
 
 import numpy as np
 
-from paralsopt import least_squares
+from paralsopt import TrustRegionOptions, least_squares
 
 
 def rosenbrock(x):
@@ -24,16 +24,22 @@ def main():
     parser.add_argument("--uses", type=parse_uses, default="guarded",
                         help="positive integer, adaptive or guarded (default: guarded)")
     parser.add_argument("--target", type=float, default=1e-6)
+    parser.add_argument("--initial-radius", type=float)
+    parser.add_argument("--max-radius", type=float)
+    parser.add_argument("--max-radius-factor", type=float, default=10.0)
     parser.add_argument("--budget", type=int, default=5000)
     args = parser.parse_args()
     if args.dim < 2:
         parser.error("--dim must be at least two")
+    tr = TrustRegionOptions(initial_radius=args.initial_radius, max_radius=args.max_radius,
+                            max_radius_factor=args.max_radius_factor)
     print(f"{'method':<10} {'status':<12} {'nfev':>6} {'njev':>5} {'trials':>6}"
           f" {'reject':>6} {'best RSS':>12} {'||x-1||':>11}")
     for jac in ("fd", "rotated", "simplex", "isotropic", "uki1", "uki2"):
         result = least_squares(
             rosenbrock, np.zeros(args.dim), jac=jac, seed=args.seed,
             max_model_uses=args.uses, workers=args.workers,
+            trust_region=tr,
             target=args.target, max_nfev=args.budget,
         )
         rejected = sum(not row.accepted for row in result.history)

@@ -122,9 +122,9 @@
 \sub{先保留每一项误差}
 把 \(n\) 个参数记作 \(x\)，把 \(m\) 项误差排成残差向量 \(F(x)\)。调用一次 \(F\) 就得到全部分量。求解的最小二乘问题为
 \[
-  \min_{x\in\mathbb R^n}\Phi(x)=\tfrac12\norm{F(x)}_2^2.
+  \min_{\ell\le x\le u}\Phi(x)=\tfrac12\norm{F(x)}_2^2.
 \]
-接口输入是残差向量 \(F(x)\)，预算以一次完整的 \(F(x)\) 为单位。程序用残差平方和 \(\rss(x)=2\Phi(x)\) 作为误差，与目标值 \code{target} 比较。逐项保留残差，才能看出同一个参数变化会改善哪些观测、又会使哪些变差。
+上下界 \(\ell,u\) 可逐项指定。用 \(-\infty,+\infty\) 表示没有相应的界，省略 \code{bounds} 时所有参数均自由。一次调用 \(F\) 得到全部残差，程序用残差平方和 \(\rss(x)=2\Phi(x)\) 与 \code{target} 比较。
 
 \sub{从 LM 和 DFO-LS 看同一个局部模型}
 把当前出发点叫作\good{中心}，记 \(r=F(x)\)。若把参数改为 \(x+s\)，附近的残差可用直线或平面近似。把各项斜率排列成 \(m\times n\) 的矩阵 \(B\)，就得到
@@ -154,7 +154,7 @@
 \end{tikzpicture}
 \end{center}
 \key{以 10 个参数为例，已知中心残差，默认差分一次要测 10 个点。若同一批斜率能支持 6 次试步，就花 \(10+6=16\) 次调用。每步重新差分则花 \(6(10+1)=66\) 次。两者都另算一次初值。实际到达目标需要几步，见\pg{4.3}。}
-\note{ParaLSOpt 面向无约束问题，适合能存下稠密矩阵 \(B\)、单次模拟成本较高的场景。}
+\note{下文的二维例子不加约束。带盒约束时，越界坐标会折回可行区，详见\pg{2.2b}。}
 
 \pagehead{1.2}{并行采点、局部二次模型与信赖域试步}{从两列斜率得到一个二次模型}
 \lead{从原点出发，先只改变第一个参数，再只改变第二个参数。每次都能测到两个残差的变化。把变化量除以扰动距离，就能填好矩阵的一整列。}
@@ -199,7 +199,7 @@ Rosenbrock 问题的两个残差和它们的平方和为
 \lead{按上页的模型，一步走到 \((1,0)\) 就能把两个预测残差都降到零。实际在这里第一项残差等于 \(-10\)。我们先缩小选步范围，再用真实残差判断这一步是否值得走。}
 
 \sub{先决定允许走多远}
-以中心为圆心、以 \(\Delta\) 为半径的球称为\good{信赖域}。在球内使预测残差平方和最小，就得到信赖域 Gauss--Newton 步。二维例子中取初始半径 \(\Delta=0.5\)，于是
+以中心为圆心、以 \(\Delta\) 为半径的球称为\good{信赖域}。在球内使模型残差平方和最小，得到信赖域 Gauss--Newton 步。为展示一次拒步，本例显式取 \(\Delta_0=\Delta_{\max}=0.5\)。自动半径见\pg{2.4}。
 \[
  \min_{\norm s\le\Delta}\tfrac12\norm{r+Bs}^2
  \quad\Longrightarrow\quad
@@ -224,7 +224,7 @@ Rosenbrock 问题的两个残差和它们的平方和为
 \sub{是否移动和下次走多远，分别判断}
 默认在 \(A>0\)、\(\rho\) 有限且 \(\rho\ge0.1\) 时接受试点。再根据下表更新半径。
 \tbl{ll}{
-条件 & 下一半径（初始值和上限均为 \(0.5\)）\\ \midrule
+条件 & 下一半径（本例取 \(\Delta_0=\Delta_{\max}=0.5\)）\\ \midrule
 拒绝，或 \(\rho<0.25\) & \(\max(\Delta_{\min},0.5\Delta)\)\\
 已接受，\(\rho>0.7\) 且 \(\norm{s}\ge0.8\Delta\) & \(\min(\Delta_{\max},2\Delta)\)\\
 其余情况 & 保持 \(\Delta\)\\}
@@ -349,11 +349,11 @@ Rosenbrock 问题的两个残差和它们的平方和为
 这里 \(x^{(i)}\) 为第 \(i\) 次调用的位置。若用户给的是 \(\Phi\le\epsilon_f\)，应传入 \(\tau=2\epsilon_f\)。本报告第三章的相对误差还要用每道题的初值和参考值换算。
 
 \sub{用新模型复核梯度和步长}
-若各方向都难以再下降，或者算出的步子已经很小，求解器会检查下表中的条件。记 \(D\) 为参数尺度组成的对角矩阵，\(z=D^{-1}x\) 为缩放坐标。默认 \(D=I\)。
+在边界上，把 \(B^\top r\) 中负梯度指向盒外的分量置零，得到\good{投影梯度} \(g_{\rm p}\)。记 \(D\) 为参数尺度矩阵，\(z=D^{-1}x\)。有界时步长 \(a\) 用实际缩放位移 \(\norm d\)，无约束时用 \(\norm s\)。
 \tbl{lll}{
 返回状态 & 判据 & 默认容差\\ \midrule
-\code{gtol} & 模型梯度 \(\norm{B^\top r}_\infty\le\texttt{gtol}\) & \(10^{-8}\)\\
-\code{xtol} & 内部步长 \(\norm s\le\texttt{xtol}(1+\norm z)\) & \(10^{-12}\)\\}
+\code{gtol} & 投影梯度 \(\norm{g_{\rm p}}_\infty\le\texttt{gtol}\) & \(10^{-8}\)\\
+\code{xtol} & 相对步长 \(a\le\texttt{xtol}(1+\norm z)\) & \(10^{-12}\)\\}
 如果当前矩阵已经用过，先在原中心重建，再根据新模型判断。三个精度判据 \code{target}、\code{gtol} 和 \code{xtol} 都可以分别用 \code{None} 关闭。
 
 \key{\good{判断达标要看实际误差。} 例如 \(F(x)=(x,1)^\top\) 在原点的梯度为零，最小 RSS 却等于 1。此时 \code{success=True} 可能来自 \code{gtol}。若要求 RSS 至多为 \(10^{-6}\)，应检查 \code{res.rss <= 1e-6}。}
@@ -371,7 +371,7 @@ Rosenbrock 问题的两个残差和它们的平方和为
 \pagehead{2.1}{算法整体伪代码}{从初始残差到最后一次试步}
 \lead{主循环只做三件事。先取得可用的局部模型，再决定候选步是否值得测量，最后用这次测量更新中心和斜率。\pg{2.2}与\pg{2.2b}给出四个子程序。}
 
-\good{输入}\quad 残差函数 \(F\)、初值 \(x_0\)、预算 \(N_{\max}\)、停止条件和重建策略。\\
+\good{输入}\quad \(F\)、可行初值 \(x_0\)、可选边界、预算、停止条件和重建策略。\\
 \good{状态}\quad \(u\) 为本批已试步数，\(b\) 为连续拒步数，\(j\) 为成功重建数。评估时登记最佳点。\\
 \good{输出}\quad 最佳点及其 RSS、最终中心、停止原因、调用计数与试步记录。
 
@@ -382,16 +382,16 @@ Rosenbrock 问题的两个残差和它们的平方和为
 \alg{03}{1.4}{令 \(z\gets D^{-1}x\)。若缩放后出现非有限值，返回 \code{numerical}。}
 \alg{04}{1.4}{\kw{若} \(u=0\)，调用 \kw{建模} \((x,r,D)\)。若已触发停止条件，返回相应结果。}
 \alg{05}{2.8}{保存新矩阵 \(B\)，置 \(j\gets j+1,\ b\gets0\)。\code{guarded} 另存 \(B_0\gets B\)。}
-\alg{06}{1.4}{若梯度达到容差，按下方的复核规则处理。若预算已用完，退出循环。}
+\alg{06}{1.4}{若投影梯度达到容差，按下方的复核规则处理。若预算已用完，退出循环。}
 \sub{计算候选步，检查是否需要重建}
-\alg{07}{1.4}{调用 \kw{选步} \((B,r,\Delta)\) 得到 \(s\)。若求解失败或步长达到容差，按复核规则处理。}
-\alg{08}{1.4}{令 \(x_t\gets x+Ds,\ d\gets D^{-1}(x_t-x),\ v\gets Bd,\ P\gets-v^\top(2r+v)\)。}
-\alg{09}{1.4}{若试点无效，或 \(P\) 非有限或非正，按复核规则处理。}
+\alg{07}{1.4}{在自由坐标上\kw{选步}，依\pg{2.2b}确定可行试点 \(x_t\)。求解失败则按复核规则处理。}
+\alg{08}{1.4}{令 \(d\gets D^{-1}(x_t-x),\ v\gets Bd,\ P\gets-v^\top(2r+v)\)。}
+\alg{09}{1.4}{若步长达到容差、试点无效、\(P\) 非有限或非正，按复核规则处理。}
 \alg{10}{1.4}{\kw{若} 自适应策略到达检查时机，调用 \kw{检查复用} \((B,r,d,P)\)。}
 \alg{11}{2.8}{若需要重建，令 \(u\gets0\)，回到第 02 行。}
 \sub{测量试点，更新中心与模型}
 \alg{12}{1.4}{计算 \(r_t\gets F(x_t)\)。保存 \(y\gets r_t-r\)，令 \(u\gets u+1\)。}
-\alg{13}{1.4}{调用 \kw{判步} \((r,r_t,P,s,\Delta)\)，得到接受标志、下降比和新半径。}
+\alg{13}{1.4}{调用 \kw{判步} \((r,r_t,P,a,\Delta)\)，得到接受标志、下降比和新半径。}
 \alg{14}{1.4}{\kw{若} 接受，置 \((x,r,b)\gets(x_t,r_t,0)\)。\kw{否则} 置 \(b\gets b+1\)。}
 \alg{15}{1.4}{记录本步，调用回调函数。若触发\pg{1.5}的试步后停止条件，返回。}
 \alg{16}{1.4}{\kw{若} \(b\ge L\)，或固定策略下 \(u\ge K\)，令 \(u\gets0\)，回到第 02 行。}
@@ -409,13 +409,13 @@ Rosenbrock 问题的两个残差和它们的平方和为
 \sub{A　建模 \((x,r,D)\) \quad 返回矩阵 \(B\) 或停止状态}
 \begingroup\small\setlength{\parskip}{3.2pt}
 \alg{01}{0}{按\pg{4.1}与\pg{4.2}生成 \(k\) 个缩放位移 \(a_i\)，令 \(k'\) 为 \(k\) 与剩余预算的较小值。}
-\alg{02}{0}{对 \(i=1,\ldots,k'\) \kw{并行执行}，构造 \(x^{(i)}=x+Da_i\)，计算 \(r_i=F(x^{(i)})\)。}
+\alg{02}{0}{将越界的 \(x+Da_i\) 反射回盒内。对前 \(k'\) 个可行点\kw{并行计算} \(r_i=F(x^{(i)})\)。}
 \alg{03}{0}{按点序登记整批结果。若其中任一点达标，返回 \code{target}。}
 \alg{04}{0}{若 \(k'<k\)，返回 \code{max_nfev}。}
 \alg{05}{0}{逐行写入 \(H_{i,:}=[D^{-1}(x^{(i)}-x)]^\top,\ Y_{i,:}=(r_i-r)^\top\)。}
 \alg{06}{0}{坐标采点直接作差商。一般方向求解 \(\min_B\norm{HB^\top-Y}_F^2\)，返回 \(B\)。}
 \endgroup
-\note{第 03 行将已提交的整批调用计入成本。若在第 03 或 04 行返回，这批采点还没有建成矩阵。}
+\note{反射使坐标差分点重合或让位移矩阵缺秩时，先改用可行的单侧坐标探测补足方向，再评估整批点。}
 
 \sub{B　检查复用 \((B,r,d,P)\) \quad 返回继续或重建}
 每用满 6 步检查一次。记上次位移为 \(d_-\)，上次的残差预测误差为 \(a_-=y_--B_{\rm prev}d_-\)。这两个向量就能表示秩一修正 \(E\)。只有 \code{guarded} 需要 \(B_0\)。
@@ -429,12 +429,12 @@ Rosenbrock 问题的两个残差和它们的平方和为
 \endgroup
 \note{返回继续时，\(u\) 保持原值。若第 6 步后通过检查，下次检查就发生在第 12 步之后。}
 
-\sub{C　判步 \((r,r_t,P,s,\Delta)\) \quad 返回接受标志、\(\rho\) 和 \(\Delta_+\)}
+\sub{C　判步 \((r,r_t,P,a,\Delta)\) \quad 返回接受标志、\(\rho\) 和 \(\Delta_+\)}
 \begingroup\small\setlength{\parskip}{3.2pt}
 \alg{01}{0}{令 \(A\gets(r-r_t)^\top(r+r_t),\ \rho\gets A/P\)。}
 \alg{02}{0}{当且仅当 \(A>0\)、\(\rho\) 有限且 \(\rho\ge\eta\) 时接受。默认 \(\eta=0.1\)。}
 \alg{03}{0}{\kw{若} 拒绝或 \(\rho<0.25\)，令 \(\Delta_+\gets\max(\Delta_{\min},0.5\Delta)\)。}
-\alg{04}{0}{\kw{否则若} \(\rho>0.7\) 且 \(\norm s\ge0.8\Delta\)，令 \(\Delta_+\gets\min(\Delta_{\max},2\Delta)\)。}
+\alg{04}{0}{\kw{否则若} \(\rho>0.7\) 且 \(a\ge0.8\Delta\)，令 \(\Delta_+\gets\min(\Delta_{\max},2\Delta)\)。}
 \alg{05}{0}{\kw{其余情况} 令 \(\Delta_+\gets\Delta\)。返回结果。}
 \endgroup
 \note{这里写出默认的半径更新参数。各阈值与接口参数的对应关系见\pg{2.3}。}
@@ -475,18 +475,18 @@ Rosenbrock 问题的两个残差和它们的平方和为
 \alg{10}{1.4}{若已尝试且 \(\ell<t'<b\)，令 \(t=t'\)，否则令 \(t=(\ell+b)/2\)。}
 \alg{11}{0}{若未收敛，报告数值失败。否则返回 \(s=\Delta Vq,\ \lambda=t\sigma_1c/\Delta\) 和秩。}
 \endgroup
-\sub{在代码里核算下降量}
-若舍入使步长越界，先把它缩回球面。形成试点后，用实际位移 \(d\) 和 \(v=Bd\) 展开平方差，得到
-\[
-      P=-v^\top(2r+v),\qquad A=(r-r_t)^\top(r+r_t).
-\]
-这样可以避免直接相减两个很接近的大平方和。若子问题求解失败，程序先尝试替换复用中的模型。新模型仍失败时，返回 \code{numerical}。
+\sub{带盒约束时怎样选出可行试点？}
+若负梯度在某个边界指向盒外，本次选步就固定该坐标。若 \(x+Ds\) 仍越界，先逐坐标镜面反射。例如区间 \([0,1]\) 上，\(-0.2\) 折回 \(0.2\)，\(1.3\) 折回 \(0.7\)。跨过多个区间宽度时反复折回。
+再取单位方向 \(p=-g_{\rm p}/\norm{g_{\rm p}}\)。沿此方向的模型最优距离、信赖域半径和到第一面边界的距离 \(t_{\rm wall}\) 决定第二个候选点
+\[ x_{\rm C}=x+tDp,\qquad t=\min\left\{\frac{\norm{g_{\rm p}}}{\norm{Bp}^2},\ \Delta,\ t_{\rm wall}\right\}. \]
+两点只测预测下降较大的一个。预测下降与割线修正都用实际位移 \(d=D^{-1}(x_t-x)\)。
+
 
 \pagehead{2.3}{超参数选取}{从默认值开始配置求解器}
-\lead{先给出残差函数 \code{fun} 和初值 \code{x0}。若参数的典型变化量差异很大，先设 \code{x_scale}。目标精度和总调用预算分别用 \code{target} 和 \code{max_nfev} 指定。}
+\lead{先选 \code{x_scale}，再指定边界与目标精度。初始半径和上限都可自动确定，\pg{2.4}给出公式与调用示例。}
 
 \sub{重建、预算和终止}
-\begingroup\small\renewcommand{\arraystretch}{1.24}
+\begingroup\small\renewcommand{\arraystretch}{1.18}
 \begin{tabularx}{\linewidth}{@{}ll>{\raggedright\arraybackslash}X@{}}\toprule
 参数 & 默认 & 选择依据及调整方式 \\ \midrule
 \code{jac} & \code{"fd"} & 默认使用 \(n\) 个点。要检验方向依赖或对称性时，见\pg{4.2}。\\
@@ -494,85 +494,93 @@ Rosenbrock 问题的两个残差和它们的平方和为
 \code{diff_step} & \code{None} & 按\pg{4.1}自动选取。有噪声时，增大步长直到残差变化能与噪声区分。\\
 \code{samples} & \code{None} & \code{simplex} 默认 \(n+1\)，可取其正整数倍。\code{isotropic} 默认 \(2n+1\)，至少 \(n\)。\\
 \code{seed} & 0 & 固定旋转或随机方向。用多组种子检验稳定性，固定几何不依赖种子。\\
-\code{x_scale} & 1 & 正标量或 \(n\) 维正向量。填入各变量的典型变化量，避免个别坐标主导步长。\\
-\code{max_model_uses} & \code{"guarded"} & 默认每 6 步做双项检查，\code{adaptive} 只检查沿步方向。正整数限制每批试步数，1 表示每步重建。\\
-\code{max_rejections} & 2 & 允许利用一次拒步的信息。改为 1 时拒步后立即重建，适合大步割线不可靠的情形。\\
+\code{x_scale} & 1 & 参数的典型变化量。可用正标量或 \(n\) 维正向量。\\
+\code{bounds} & \code{None} & 取 \code{(lb, ub)}。上下界各为标量或 \(n\) 维向量。要求 \(\ell_i<u_i\) 且初值可行。\\
+\code{max_model_uses} & \code{"guarded"} & 每 6 步做双项检查。\code{adaptive} 只检查沿步方向。正整数限定每批试步数。\\
+\code{max_rejections} & 2 & 连续拒步上限。若取 1，拒步后立即重建。\\
 \code{workers} & 1 & 探测线程数。参考每批点数和硬件并发能力，测试 1、2、4、8 的实际耗时。\\
 \code{max_nfev} & 5000 & 总预算为正整数。从初值到首次试步至少需要 \(k+2\) 次，\(k\) 为每批点数。\\
 \code{target} & \(10^{-12}\) & 零残差问题的示例精度。含噪时按可达误差设定。半平方和阈值要乘 2。\\
 \code{gtol}, \code{xtol} & \(10^{-8},10^{-12}\) & 在新模型上检查梯度与相对步长。连同 \code{target} 均可分别设为 \code{None} 禁用。\\
-\code{callback} & \code{None} & 每个试步后收到一行记录，返回真可请求停止。可用于限时，不能中断已提交的批次。\\
+\code{callback} & \code{None} & 每次试步后读取一行记录，返回真可请求停止。\\
 \bottomrule\end{tabularx}
 \endgroup
 
 \sub{信赖域参数 \code{trust_region=TrustRegionOptions(...)}}
-\begingroup\small\renewcommand{\arraystretch}{1.24}
+\begingroup\small\renewcommand{\arraystretch}{1.18}
 \begin{tabularx}{\linewidth}{@{}ll>{\raggedright\arraybackslash}X@{}}\toprule
 参数 & 默认 & 选择依据及调整方式 \\ \midrule
-\code{initial_radius} & 0.5 & 缩放后先移动半个典型单位。首步频繁失败时减到 0.1--0.25。\\
-\code{max_radius} & 0.5 & 初始阶段限制大步。连续贴边且预测准时，试 1 或 2。\\
+\code{initial_radius} & \code{None} & 自动取值，或指定缩放坐标下的初始半径。\\
+\code{max_radius} & \code{None} & 显式给出时，覆盖倍数规则并限制自动初始半径。\\
+\code{max_radius_factor} & 10 & 取 1 禁止扩张到初始半径以上，取 10 允许扩大一个数量级。\\
 \code{min_radius} & \(10^{-10}\) & 拒步缩到此处即停。有噪声可提高至可辨位移尺度。\\
 \code{accept} & 0.1 & 要求实际下降至少为预测的一成。对低质量步更谨慎时增大。\\
 \code{shrink_at} & 0.25 & 对过度乐观的模型缩半径。提高后更容易收缩。\\
 \code{expand_at} & 0.7 & 预测较准时才允许放大。提高后更保守。\\
 \code{boundary} & 0.8 & 步长至少占半径的八成才扩张。降低会增加扩张机会。\\
-\code{shrink}, \code{expand} & 0.5，2 & 互为倒数便于恢复。振荡且影响进展时，可试 0.7 与 1.5。\\
+\code{shrink}, \code{expand} & 0.5，2 & 每次收缩或扩张时半径乘以相应系数。\\
 \bottomrule\end{tabularx}\endgroup
 \note{要求 \(0<\Delta_{\min}\le\Delta_0\le\Delta_{\max}\)，\(0\le\texttt{accept}\le\texttt{shrink\_at}<\texttt{expand\_at}\le1\)，\(0<\texttt{boundary}\le1\) 且 \(0<\texttt{shrink}<1<\texttt{expand}\)。}
 
-\pagehead{2.4}{调用配置与成本核算}{复现二维算例，读懂一次求解的结果}
-\lead{下面几行代码可以复现前面的二维例子。先看是否达到目标，再看为此调用了多少次残差函数，最后用迭代记录解释成本。}
+\pagehead{2.4}{调用配置与成本核算}{从自动半径到可复现的调用配置}
+\lead{默认半径取决于初值和盒宽。复现第 1 章时，显式指定初始和最大半径。}
+
+\sub{先估计一步的尺度}
+令 \(D=\operatorname{diag}(d_1,\ldots,d_n)\)，\(z_0=D^{-1}x_0\)。默认取
+\[
+ \Delta_0=\min\left\{0.1\max(1,\norm{z_0}_\infty),\
+      \min_{i:\ell_i,u_i\ \text{均有限}}\frac{u_i-\ell_i}{2d_i}\right\},\qquad
+ \Delta_{\max}=10\Delta_0 .
+\]
+没有双侧有限区间时，忽略第二项。原点出发且无约束时，初始半径为 \(0.1\)，上限为 1。若最窄的缩放边长为 \(0.08\)，则两者分别为 \(0.04\) 和 \(0.4\)。
+\note{初值尺度项至少取 \code{min_radius}。若半个盒宽更小，实际半径下限也随之缩小。}
+
+\sub{在两种配置间切换}
 
 \begingroup\small
 \begin{verbatim}
 import numpy as np
-from paralsopt import least_squares
+from paralsopt import least_squares, TrustRegionOptions
 
 def residual(x):
     return np.array([10*(x[1] - x[0]**2), 1 - x[0]])
 
-res = least_squares(residual, [0., 0.], target=1e-6)
+tr = TrustRegionOptions(initial_radius=0.5, max_radius=0.5)
+res = least_squares(residual, [0., 0.], target=1e-6, trust_region=tr)
 print(res.status, res.rss, res.nfev, res.njev, res.nit)
 \end{verbatim}
 \endgroup
-\key{\code{target  0.0  29  3  22}\quad 默认使用 \code{guarded}，共调用 29 次。初值 1 次，重建 3 批，每批 2 次，试步 22 次。改成 \code{max_model_uses=6} 后仍试步 22 次，重建 4 批，合计 31 次。}
+\key{\code{target  0.0  29  3  22}\quad 第 1 章算例使用上述半径与 \code{guarded}。初值 1 次、重建 3 批、每批 2 点、试步 22 次。换成 \code{max_model_uses=6} 时重建 4 批，共 31 次。}
 
-\sub{查看默认策略的重建记录}
+若给两个坐标都加上边界，采用自动半径，可这样调用。
 \begingroup\small
 \begin{verbatim}
-res = least_squares(residual, [0., 0.], target=1e-6,
-                    max_model_uses="guarded", workers=1)
-for row in res.reuse_decisions:
-    print(row)
+bounded = least_squares(residual, [0., 0.], target=1e-6, workers=4,
+                        bounds=([-1., 0.], [2., 2.]))
 \end{verbatim}
 \endgroup
-\code{res.reuse_decisions} 给出\pg{1.4b}中的检查记录。\code{res.history} 则逐步记录模型编号、使用次数、是否接受和累计调用数。按 \code{model_use == 1} 筛选就能单独查看新模型的第一次试步。
+\code{res.reuse_decisions} 给出\pg{1.4b}的双项检查。\code{res.history} 记录各步的模型编号和接受情况。
 
 \sub{每次调用花在了哪里？}
-\code{nfev} 记录真实调用数，\code{njev} 记录成功建成的模型数，\code{nit} 记录实际测量过的试步数。任何一次正常返回都可按下式核算探测成本。
+设 \(j=\texttt{njev}\) 为成功重建次数，\(T=\texttt{nit}\) 为实测试步数。探测成本按真实调用数核算。
 \[
                   N_{\rm probe}=\texttt{nfev}-1-\texttt{nit}.
 \]
-预算不足时只提交剩余数量的探测点。同一批按点序登记全部结果，即使其中某点达标也计入整批开销。若采点后直接返回，该批没有形成新模型，因而不计入 \code{njev}。
+整批探测点全部计费。若在采点后直接返回，该批尚未建成模型，不计入 \code{njev}。
 
-\sub{增加工作线程，能缩短哪一段时间？}
-重建时各探测点可以并行。试步依赖上一次的决定，必须逐个进行。若每次调用等时、每批 \(k\) 个点、完整重建 \(j\) 次、试步 \(T\) 次，使用 \(w\) 个线程，理想执行轮数为
-\[
-                 1+j\lceil k/w\rceil+T .
-\]
-\pg{4.3}的 10 维固定 6 步算例用 8 个线程时需 \(1+8\times2+43=60\) 轮，串行需 124 轮。约 \(2.07\) 倍是这个等时模型下的理想加速比。实际耗时还取决于并发能力、调度开销和线性代数运算。
+只有探测点可并行。若各次调用等时，每批 \(k\) 点，共 \(j\) 个完整批次，使用 \(w\) 个线程，理想执行轮数为 \(1+j\lceil k/w\rceil+T\)。\pg{4.3}的 10 维固定 6 步算例用 8 个线程需 \(1+8\times2+43=60\) 轮。
 
 
-\chapteropen{3}{三　与 DFO-LS 的实验对比}
+\chapteropen{3}{三　与 DFO-LS 的单线程实验对比}
 \pagehead{3.1}{测试集、求解器配置与达标标准}{怎样比较一次调用带来的进展？}
-\lead{在相同初值和相同残差函数上，逐次记录每个求解器第一次达到指定精度的时刻。先按调用数比较，再按实际用时比较。全部实验使用确定性残差，不添加噪声。}
+\lead{本章保留采用固定半径上限的单线程实验。残差无噪声，调用不加延迟。两种求解器从相同初值出发，先按调用数比较，再按实测时间比较。}
 
 \sub{113 个测试问题}
 \tbl{llrrr}{
 测试集 & 残差函数来源 & 题数 & 自由变量数 \(n\) & 调用上限\\ \midrule
 MW & Moré--Wild，BenDFO [7] & 53 & 2--12 & \(10\,000(n+1)\)\\
 CR & Cartis--Roberts，本地 NumPy 实现 [6] & 60 & 25--120 & \(50(n+1)\)\\}
-CR 中 7 题有盒约束。DFO-LS 直接使用边界，ParaLSOpt 由调用端把越界坐标反射回可行区，求解器在内部坐标建模。\pg{3.3}另列其余 53 题的结果。
+CR 中 7 题有盒约束。DFO-LS 直接使用边界。本轮 ParaLSOpt 由调用端反射越界坐标，使用引入 \code{bounds} 接口前的版本。\pg{3.3}另列其余 53 题的结果。
 
 \sub{三条曲线各代表什么？}
 \good{DFO-LS}\quad 使用 1.6.5 版，取 \(n+1\) 个插值点，初始方向随机正交，种子为 0 至 9。初始半径取 \(0.1\max(1,\norm{x_0}_\infty)\)，有界时至多为最窄有限边长的一半。终止半径为 \(10^{-8}\)，关闭重启。
@@ -708,7 +716,7 @@ CR 高精度下，Fixed 6 先达到 50\%，Guarded 最终解出的题更多。MW
  B_{:,i}=\frac{F(x+D h_i e_i)-r}{h_i},\qquad
  B_{:,i}=\frac{F(x+D h_i e_i)-F(x-D h_i e_i)}{2h_i}.
 \]
-实际分母用测得的单侧位移或两侧间距。对光滑残差，前向和中心差分的截断误差通常分别为 \(O(h)\) 与 \(O(h^2)\)。浮点相减引入的误差约为 \(O(\epsilon/h)\)，其中 \(\epsilon\) 是机器精度。平衡两项给出双精度默认步长 [4]。
+用实际位移作差商。反射后若两个不同探测点落在中心同侧，则用这两点和中心作二次插值，在中心处求导。对光滑残差，前向和中心差分的截断误差通常分别为 \(O(h)\) 与 \(O(h^2)\)。浮点相减引入的误差约为 \(O(\epsilon/h)\)，其中 \(\epsilon\) 是机器精度。平衡两项给出双精度默认步长 [4]。
 \tbl{lll}{
 采点方式 & 默认 \(\delta\) & 坐标差分重建成本\\ \midrule
 单侧 & \(\sqrt{\epsilon}\approx1.49\times10^{-8}\) & \(n\) 次调用\\
@@ -761,7 +769,7 @@ CR 高精度下，Fixed 6 先达到 50\%，Guarded 最终解出的题更多。MW
 \pagehead{4.3}{Rosenbrock 补充实验}{维数和重建时机怎样影响调用成本？}
 \lead{在 10 维 Rosenbrock 问题上，把每步重建改为固定 6 步，调用数从 430 降到 124。少做 31 批差分，省了 310 次调用。多试 4 步，净省 306 次，约为原成本的 \(71.2\%\)。}
 
-从零点出发，对每对相邻变量取残差 \(10(x_{i+1}-x_i^2)\) 和 \(1-x_i\)，\(1\le i<n\)。目标 \(\rss\le10^{-6}\)，预算 5000 次，种子 0。使用 Python 3.11.4、NumPy 1.26.4，其余参数取默认值。各组均达标。
+从零点出发，对每对相邻变量取残差 \(10(x_{i+1}-x_i^2)\) 和 \(1-x_i\)，\(1\le i<n\)。目标 \(\rss\le10^{-6}\)，预算 5000 次，种子 0。使用 Python 3.11.4、NumPy 1.26.4，显式设 \(\Delta_0=\Delta_{\max}=0.5\)。各组均达标。
 
 \sub{不同采点方式的成本}
 \begingroup\renewcommand{\arraystretch}{1.14}
@@ -798,16 +806,16 @@ CR 高精度下，Fixed 6 先达到 50\%，Guarded 最终解出的题更多。MW
 
 \pagehead{4.4}{结果复现与参考文献}{怎样复现算例和基准测试图？}
 \sub{Rosenbrock 算例}
-在项目根目录执行下列命令。每次运行都会列出六种采点方式的结果，依次测试每步重建、固定 6 步和双项检查。
+在项目根目录执行以下命令，固定第 1 章的半径配置。按行分别测试每步重建、固定 6 步和双项检查，默认维数为 10，目标 RSS 为 \(10^{-6}\)。
 \begin{flushleft}\small
-\code{python -m examples.rosenbrock --dim 10 --uses 1 --target 1e-6}\\
-\code{python -m examples.rosenbrock --dim 10 --uses 6 --target 1e-6}\\
-\code{python -m examples.rosenbrock --dim 10 --uses guarded --target 1e-6}
+\code{python -m examples.rosenbrock --uses 1 --initial-radius 0.5 --max-radius 0.5}\\
+\code{python -m examples.rosenbrock --uses 6 --initial-radius 0.5 --max-radius 0.5}\\
+\code{python -m examples.rosenbrock --uses guarded --initial-radius 0.5 --max-radius 0.5}
 \end{flushleft}
-将 \code{--dim} 改为 20 或将 \code{--uses} 改为\pg{4.3}中的其他选项，可复核各列。增加 \code{--workers 8} 核对并发执行。随机采点用 \code{--seed} 指定种子。
+增加 \code{--dim 20} 或将 \code{--uses} 改为\pg{4.3}中的其他选项，可复核各列。增加 \code{--workers 8} 核对并发执行。随机采点用 \code{--seed} 指定种子。
 
 \sub{MW 与 CR 的实验记录}
-集群环境为 Python 3.11.18、NumPy 1.26.4、SciPy 1.16.3 和 DFO-LS 1.6.5。实验包 \code{dfo-compare/} 包含题目、初始点、参考值和 Slurm 提交脚本。运行 \code{bash dfo-compare/submit.sh} 可提交完整实验。每次求解占汇总表 \code{runs.csv} 中的一行。
+第 3 章采用原单线程实验的汇总表 \code{runs.csv}，每次求解占一行。集群环境为 Python 3.11.18、NumPy 1.26.4、SciPy 1.16.3 和 DFO-LS 1.6.5。实验包 \code{dfo-compare/} 提供题目、初值和参考值。
 
 \code{hit_lo}、\code{hit_hi} 记录两档精度的首达调用号。\code{seconds_lo}、\code{seconds_hi} 记录对应秒数。未达标留空。本次记录按首达调用号和按整批结束计费得到的达标曲线一致。用 \code{probe_calls} 与 \code{non_rebuild_calls} 可复核\pg{3.4}的成本分解。
 

@@ -7,6 +7,8 @@ from typing import Literal
 import numpy as np
 from numpy.typing import ArrayLike
 
+from ._bounds import (feasible_probes, feasible_trial, free_coordinates,
+                      prepare_bounds, resolve_radii)
 from ._evaluate import Evaluator, vector
 from ._jacobian import fit, offsets
 from ._trust_region import broyden_update, reuse_score, solve_step, tangent_score
@@ -64,6 +66,7 @@ def least_squares(
     fun: Callable[[np.ndarray], ArrayLike],
     x0: ArrayLike,
     *,
+    bounds: tuple[ArrayLike, ArrayLike] | None = None,
     jac: str = "fd",
     scheme: str = "forward",
     diff_step: float | None = None,
@@ -80,9 +83,14 @@ def least_squares(
     x_scale: ArrayLike = 1.0,
     callback: Callable[[Iteration], bool | None] | None = None,
 ) -> Result:
-    """Minimize sum(fun(x)**2) over unconstrained real vectors.
+    """Minimize sum(fun(x)**2), optionally subject to box constraints.
 
     fun must return a finite real scalar or a fixed-length residual vector.
+    bounds=(lower, upper) accepts scalars or vectors, with +/-inf for absent
+    sides. Require lower < upper and a feasible x0. Out-of-bounds points
+    are reflected. A feasible Cauchy step can replace a reflected trial.
+    The automatic initial radius is 0.1*max(1, ||x0/x_scale||_inf), capped
+    by half the narrowest scaled interval. The default maximum is 10x this.
     jac selects fd, rotated, simplex, isotropic, uki1 or uki2. The first two
     support scheme='central'. diff_step is relative to max(1, abs(z_i)) for
     fd or max(1, norm(z, inf)) for all other methods, with z=x/x_scale.
@@ -98,7 +106,7 @@ def least_squares(
     batches use workers threads. seed controls the random sampling methods.
     max_nfev includes every residual evaluation, even partial batches.
 
-    target is a sum of squares, gtol tests norm(B.T @ r, inf), and xtol tests
+    target is a sum of squares, gtol tests the projected gradient, and xtol tests
     step size relative to 1 + norm(z). None disables an individual test.
     callback receives a record after every trial and may return True to stop.
     Result.x is the best point seen, including probes. Result.center records
@@ -107,6 +115,7 @@ def least_squares(
     if not callable(fun) or (callback is not None and not callable(callback)):
         raise TypeError("fun and any supplied callback must be callable")
     x = vector(x0, "x0")
+    box = prepare_bounds(bounds, x)
     scale = vector(x_scale, "x_scale", scalar=True)
     if scale.size not in (1, x.size) or np.any(scale <= 0):
         raise ValueError("x_scale must be positive and scalar or match x0")
@@ -127,6 +136,7 @@ def least_squares(
     tr = TrustRegionOptions() if trust_region is None else trust_region
     if not isinstance(tr, TrustRegionOptions):
         raise TypeError("trust_region must be a TrustRegionOptions instance")
+    tr = resolve_radii(tr, x, scale, box)
     _check_sampling(x.size, jac, scheme, diff_step, samples)
     rng = np.random.default_rng(seed)
     radius = tr.initial_radius
@@ -170,6 +180,13 @@ def least_squares(
                 points = x + design * scale
                 if not np.isfinite(points).all():
                     return finish("numerical")
+                if box is not None:
+                    try:
+                        points = feasible_probes(x, points, box, jac, scale)
+                    except np.linalg.LinAlgError:
+                        return finish("numerical")
+                    if not np.isfinite(points).all():
+                        return finish("numerical")
                 values = ev.probes(points)
                 if hit():
                     return finish("target")
@@ -187,7 +204,12 @@ def least_squares(
                     # broyden_update returns a new array and never mutates B.
                     anchor = B
 
-            grad = float(np.linalg.norm(B.T @ r, ord=np.inf))
+            gradient = B.T @ r
+            free = None
+            if box is not None:
+                free = free_coordinates(x, gradient, box)
+                gradient[~free] = 0.
+            grad = float(np.linalg.norm(gradient, ord=np.inf))
             if gtol is not None and grad <= gtol:
                 if uses:
                     uses = 0
@@ -196,15 +218,23 @@ def least_squares(
             if not ev.remaining:
                 return finish("max_nfev")
             try:
-                step, multiplier, rank = solve_step(B, r, radius)
+                if free is None or free.all():
+                    step, multiplier, rank = solve_step(B, r, radius)
+                else:
+                    step = np.zeros_like(x)
+                    multiplier, rank = 0., 0
+                    if free.any():
+                        step[free], multiplier, rank = solve_step(B[:, free], r, radius)
             except np.linalg.LinAlgError:
                 if uses:
                     uses = 0
                     continue
                 return finish("numerical")
-            norm = float(np.linalg.norm(step))
             trial = x + scale * step
+            if box is not None and np.isfinite(trial).all():
+                trial = feasible_trial(x, trial, box, scale, B, r, gradient, radius)
             displacement = (trial - x) / scale
+            norm = float(np.linalg.norm(step if box is None else displacement))
             change = B @ displacement
             # Subtract linear-model costs analytically, avoiding cancellation.
             pred = float(-change @ (2 * r + change))

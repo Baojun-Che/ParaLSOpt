@@ -1,20 +1,24 @@
 # ParaLSOpt
 
-求解实数、无约束、稠密的非线性最小二乘问题。给定残差函数 `fun(x)`，求解器最小化残差平方和 `RSS = sum(fun(x)**2)`。每次重建可以并行计算一批探测点。接下来优先用试步已经得到的残差做 Broyden 秩一修正，减少重建次数。
+[简体中文](README.zh-CN.md)
 
-**默认组合**为前向坐标差分、球形信赖域 Gauss–Newton 步、割线复用。六种采点方式共用同一套选步规则。UKI-1 和 UKI-2 只提供各向同性的点集，整个包不计算 Kalman 增益或后验协方差。
+ParaLSOpt solves dense nonlinear least-squares problems with optional box constraints. Supply a function `fun(x)` that returns the residuals. The solver minimizes their sum of squares, `RSS = sum(fun(x)**2)`.
 
-## 快速开始
+ParaLSOpt can evaluate a batch of probe points in parallel to build a Jacobian approximation. It then uses the residual from each trial step to update that approximation with a rank-one Broyden correction. Even a rejected step can improve the model without another call to `fun`.
 
-需要 Python 3.10 及以上和 NumPy 1.23 及以上。在项目根目录运行以下命令。已经安装 NumPy 时，可直接运行示例。
+By default, the solver uses forward differences along the coordinate axes, a Gauss–Newton step inside a spherical trust region, and the `"guarded"` policy for deciding when to rebuild the Jacobian. All six sampling methods share the same step selection rule.
 
-```powershell
+## Quick start
+
+ParaLSOpt requires Python 3.10 or later and NumPy 1.23 or later. Run these commands from the repository root. If NumPy is already installed, you can run the examples directly.
+
+```bash
 python -m pip install -e .
 python -m examples.rosenbrock
 python -m examples.rosenbrock --dim 20 --workers 8 --target 1e-6
 ```
 
-下面求解从零出发的 10 维 Rosenbrock 问题。返回 18 项原始残差，使局部模型能利用各分量的变化。
+This example solves the 10-dimensional Rosenbrock problem from the origin. Returning all 18 residuals lets the solver model how each component changes.
 
 ```python
 import numpy as np
@@ -28,22 +32,61 @@ print(res.status, res.rss, res.nfev, res.njev, res.nit)
 print(res.x)
 ```
 
-`x0` 是非空一维数组。`fun` 接收原始单位的参数副本，返回有限实标量或固定长度的一维残差。直接返回目标函数 `Phi` 会使求解器最小化 `Phi**2`。仅有非负目标值时，可返回 `sqrt(2*Phi)`，此时 `RSS=2*Phi`，Jacobian 秩最多为 1。输入形状错误、非有限残差和模型异常会中断求解并抛出异常。
+Pass a nonempty one-dimensional array as `x0`. The solver passes `fun` a copy of the parameters in their original units. Return a finite real scalar or a one-dimensional vector of finite real residuals with a fixed length. Invalid shapes, nonfinite residuals, and exceptions from `fun` interrupt the solve.
 
-## 切换 Jacobian 重建方法
+**If you only have a scalar objective**, returning `Phi` directly makes the solver minimize `Phi**2`. For a nonnegative objective, you can return `sqrt(2 * Phi)` to obtain `RSS = 2 * Phi`. A single residual limits the Jacobian rank to one.
 
-`n` 为参数维度。表中的调用数不含已缓存的中心。每个试步另用 1 次调用，拒步也计入。
+## Box constraints and trust-region radii
 
-| `jac` | 采点方式 | 每次重建的新调用 | 可调选项 |
+The examples below reuse the `residual` function from the quick start.
+
+```python
+from paralsopt import TrustRegionOptions
+
+out = least_squares(
+    residual, np.zeros(10), bounds=(0.0, 2.0), workers=4,
+    trust_region=TrustRegionOptions(max_radius_factor=10),
+)
+```
+
+Specify `bounds=(lb, ub)` in the original parameter units. Each side can be a scalar or a one-dimensional array matching `x0`. Use `-np.inf` or `np.inf` for an unbounded side. Each coordinate must satisfy `lb < ub`, and `x0` must lie inside the box or on its boundary. Omit `bounds` for an unconstrained problem.
+
+ParaLSOpt reflects out-of-bounds coordinates back into the box, repeating the reflection as needed. If reflected probes coincide, the solver can switch to feasible one-sided differences. At a boundary, it holds a coordinate fixed when the negative gradient points outward and excludes that component from the gradient test.
+
+When a trial step crosses a bound, the solver compares the reflected point with a point along the feasible negative gradient. It evaluates `fun` only at the point with the larger predicted reduction. The model fit, predicted reduction, secant update, and step length all use the actual feasible displacement.
+
+### Choosing a radius
+
+The solver measures distances in scaled coordinates, `z = x / x_scale`. The automatic initial radius starts at `0.1 * max(1, max(abs(z0)))`, where `z0 = x0 / x_scale`. For coordinates with two finite bounds, the solver caps this radius at half the narrowest scaled interval.
+
+The automatic maximum radius is the initial radius multiplied by `max_radius_factor`.
+
+| `max_radius_factor` | When to use it |
+|---:|---|
+| 1 | Let the radius shrink and recover to its initial value. Useful for measuring the effect of expansion. |
+| 10 (default) | Allow the search to expand after successful steps near the trust-region boundary. |
+| 100 | Try this when the starting point is far from the solution and the model remains accurate over large distances. Monitor rejected steps. |
+
+Both `initial_radius` and `max_radius` default to `None`. An explicit initial radius replaces the automatic formula. An explicit maximum takes precedence over the multiplier and caps the automatic initial radius.
+
+To reproduce the earlier examples in the report, pass `TrustRegionOptions(initial_radius=0.5, max_radius=0.5)` or add `--initial-radius 0.5 --max-radius 0.5` to the example command.
+
+## Jacobian sampling methods
+
+For a problem with `n` parameters, the table counts new residual evaluations per full rebuild. The solver reuses the residual at the current center. Each trial costs one additional evaluation, including rejected trials.
+
+| `jac` | Probe geometry | Evaluations per rebuild | Options |
 |---|---|---:|---|
-| `"fd"`（默认） | 沿坐标轴，按各坐标分别缩放 | n 或 2n | `scheme`、`diff_step` |
-| `"rotated"` | 每次重建随机旋转一组正交轴 | n 或 2n | `scheme`、`diff_step`、`seed` |
-| `"simplex"` | 一组或多组独立旋转的正单纯形 | 默认 n+1 | `samples` 为 n+1 的正整数倍 |
-| `"isotropic"` | 球面上独立均匀随机方向 | 默认 2n+1 | `samples >= n` |
-| `"uki1"` | 固定方向的等半径正单纯形 | n+1 | `diff_step` |
-| `"uki2"` | 固定的正负坐标轴点 | 2n | `diff_step` |
+| `"fd"` (default) | Coordinate axes with a separate step size per coordinate | n or 2n | `scheme`, `diff_step` |
+| `"rotated"` | A new randomly rotated orthonormal basis at each rebuild | n or 2n | `scheme`, `diff_step`, `seed` |
+| `"simplex"` | One or more independently rotated regular simplices | n+1 by default | `samples` must be a positive multiple of n+1 |
+| `"isotropic"` | Independent directions sampled uniformly on the unit sphere | 2n+1 by default | `samples >= n` |
+| `"uki1"` | A regular simplex with fixed orientation | n+1 | `diff_step` |
+| `"uki2"` | Paired positive and negative coordinate directions | 2n | `diff_step` |
 
-`scheme="forward"` 为默认值，只有 `fd` 和 `rotated` 可切换到 `"central"`。`uki2` 自带正负配对。`seed=0` 固定三种随机采点的序列。`seed=None` 允许每次运行不同。以下示例接续上面的 `residual`。
+The default is `scheme="forward"`. Only `"fd"` and `"rotated"` support `scheme="central"`. The `"uki2"` geometry already includes opposite directions. Both UKI options use only the sampling geometry. The solver computes no Kalman gain or posterior covariance.
+
+The default `seed=0` makes the three randomized methods reproducible. Use `seed=None` to vary the directions between runs.
 
 ```python
 from paralsopt import TrustRegionOptions
@@ -56,15 +99,15 @@ res = least_squares(
 for row in res.history[:3]:
     print(row.model_id, row.model_use, row.ratio, row.accepted, row.next_radius)
 
-# 两种无迹点集使用相同的几何半径，便于比较
+# Compare the two UKI point sets at the same probe radius.
 for method in ("uki1", "uki2"):
     out = least_squares(residual, np.zeros(10), jac=method, diff_step=1e-4)
     print(method, out.status, out.rss, out.nfev)
 ```
 
-## 何时重建雅可比矩阵
+## When to rebuild the Jacobian
 
-默认使用 `max_model_uses="guarded"`，每 6 次试步做一次双项检查，通过后继续复用。要固定每批最多试 6 步，显式传入 `max_model_uses=6`。下面的例子接续上面的 `residual`。
+With the default `max_model_uses="guarded"`, the solver checks the model after every six trials. If both checks pass, the solver continues using the model. Set `max_model_uses=6` to enforce a hard limit of six trials per build. The count includes the first trial and all rejected trials.
 
 ```python
 for mode in (6, "adaptive", "guarded"):
@@ -74,30 +117,48 @@ for mode in (6, "adaptive", "guarded"):
         print(d.nfev, d.model_id, d.model_use, d.directional, d.tangent, d.extended)
 ```
 
-| `max_model_uses` | 重建依据 | 10 维示例的调用数 / 重建数 / 试步数 |
+The last column shows the counts for the 10-dimensional example above.
+
+| `max_model_uses` | Rebuild rule | Evaluations / builds / trials |
 |---|---|---:|
-| 正整数，例取 `6` | 用满指定次数即重建。`1` 表示每步重建 | 124 / 8 / 43 |
-| `"adaptive"` | 每 6 步检查最新割线修正对下一步预测下降的影响 | 86 / 2 / 65 |
-| `"guarded"`（默认） | 同时检查相对上次完整建模，垂直于候选步的斜率变化 | 86 / 2 / 65 |
+| Positive integer, here `6` | Rebuild after the specified number of trials. Use `1` to rebuild at every step. | 129 / 8 / 48 |
+| `"adaptive"` | Every six trials, check how much the latest secant correction affects the predicted reduction for the next step. | 84 / 1 / 73 |
+| `"guarded"` (default) | Also check how much the slopes perpendicular to the proposed step have changed since the last full build. | 84 / 1 / 73 |
 
-两种自适应策略都在评估候选点前检查。用预测下降量乘以 `1 - trust_region.accept` 得到接受余量。各项分数以它为单位，任一项超过 1 就重建，否则允许再试 6 步。两种检查均不调用 `fun`。决定重建时已经求过一次会被丢弃的局部子问题。`guarded` 还保留上次完整建模的矩阵。公式和算例见[算法报告第 7 页](Report/ParaLSOpt.pdf#page=7)。
+In this example, each adaptive policy saves seven builds at ten evaluations each and takes 25 extra trials, saving **45 residual evaluations** overall.
 
-`out.reuse_decisions` 只记录实际执行的检查。`model_use` 是本模型已经试过的总步数，续用后继续递增。`score` 为所用分数的最大值，`extended` 记录是否续用。单项检查的 `tangent` 为 `None`。连续拒步上限和新模型复核平稳性的规则优先。例中省去 6 次重建，同时多做 22 个试步。其他问题上，两种选择的达标率与成本都可能改变。
+Both policies check the proposed step before calling `fun`. Each score measures the effect of a model change relative to the acceptance margin, `predicted_reduction * (1 - trust_region.accept)`. If any score exceeds one, the solver discards the proposed step and rebuilds. The checks require no residual evaluations, though the solver has already solved the subproblem for the discarded step. The guarded policy also stores the Jacobian from the last full build. See [page 7 of the algorithm report](Report/ParaLSOpt.pdf#page=7) for the formulas and a worked example.
 
-## 参数与返回值
+`out.reuse_decisions` records each check. The `model_use` count continues to increase after an extension. The `score` field is the maximum of the active scores, and `extended` indicates whether reuse continued. With `"adaptive"`, `tangent` is `None`. Consecutive rejections and checks for stationarity can trigger an earlier rebuild.
 
-- `x_scale=1.0` 可改为每个变量的典型正尺度。用 `z=x/x_scale` 拟合和限步。`diff_step` 取正的相对步长。`fd` 的步长大小为 `diff_step * max(1, abs(z[i]))`，其余五种使用共同半径 `diff_step * max(1, max(abs(z)))`。默认 `None` 时，中心配对取双精度机器精度的立方根，其他方法取平方根。含噪模型建议先试更大的步长。
-- `max_model_uses` 包含新模型的首次试步。`max_rejections=2` 表示同一模型连续拒步达到两次也重建。拒步的残差信息仍可修正模型，中心保持原位。
-- `TrustRegionOptions()` 默认初始和最大半径均为 0.5，最小半径为 1e-10。实际下降为正且下降比至少 0.1 时接受。拒步或比值低于 0.25 时半径减半。比值大于 0.7 且步长达到半径的 80% 时，半径加倍至上限。完整参数见[算法报告](Report/ParaLSOpt.pdf)。
-- `workers=1` 串行执行。大于 1 时，通过线程池并行执行同一次重建中的探测点。残差函数必须能安全并发调用。对很便宜的函数，串行通常更合适。多线程 BLAS 与外层线程共用 CPU，计时前建议先测单线程 BLAS。
-- `max_nfev=5000` 是严格的总调用上限，含初始点。剩余预算不足时仅评估计划点集的前缀。已提交的一批全部计数，整批结束后检查 `target=1e-12`。`gtol=1e-8` 和 `xtol=1e-12` 分别检查新模型的梯度和步长。任一容差或目标可单独设为 `None`。
-- `callback=None` 可替换为函数 `callback(row)`，在每次试步后调用，返回 `True` 可提前结束。`res.history` 的每一行是 `Iteration`，记录模型编号、使用次数、半径、秩、步长、下降比、是否接受、中心及历史最佳 RSS 等。仅在采样时停止不会新增试步行。
-- `res.x / fun / rss` 对应所有已计算点中的最佳点，含探测点与被拒试步。`res.center / center_fun / center_rss` 对应最终接受中心。`nfev`、`njev`、`nit` 分别是残差调用数、完成的重建数和试步次数。
-- `success=True` 包括 `target`、`gtol` 和 `xtol`。要求达到给定误差时请直接检查 `res.rss <= target`。其余状态为 `max_nfev`、`callback`、`min_radius`、`numerical`，说明见 `res.message`。
+## Solver options
 
-## 复现与维护
+- **Scaling.** Set `x_scale` to a positive scalar or a vector of typical parameter magnitudes. The default is `1.0`. The solver fits the model and limits step lengths in scaled coordinates.
+- **Probe spacing.** A positive `diff_step` sets the relative spacing. For `"fd"`, the step magnitude is `diff_step * max(1, abs(z[i]))`. The other methods use a common radius of `diff_step * max(1, max(abs(z)))`. With `diff_step=None`, paired differences use the cube root of double-precision machine epsilon and other methods use its square root. A larger spacing can help with noisy residuals.
+- **Rejections.** With `max_rejections=2`, two consecutive rejected trials on the same model trigger a rebuild. A rejected trial leaves the center unchanged and can still supply a secant correction.
+- **Trust region.** The solver accepts a step when the actual reduction is positive and the ratio of actual to predicted reduction is finite and at least 0.1. A rejection or a ratio below 0.25 halves the radius. If the ratio exceeds 0.7 and the step spans at least 80% of the radius, the solver doubles the radius up to its maximum. The minimum radius defaults to `1e-10`. If a narrow box forces a smaller automatic initial radius, that value becomes the minimum.
+- **Parallelism.** The default `workers=1` runs serially. Higher values use a thread pool for probes within a single rebuild. Your residual function must be thread-safe. For inexpensive residuals, serial evaluation can be faster. When benchmarking, start with one BLAS thread to avoid competition for CPU cores.
+- **Evaluation budget.** The hard limit `max_nfev=5000` includes the initial point. If the remaining budget cannot cover a full batch, the solver evaluates only the first points that fit. All submitted evaluations count, and the solver checks the target after the batch finishes.
+- **Stopping criteria.** The default RSS target is `target=1e-12`. The solver checks the scaled gradient against `gtol=1e-8` and the relative step length against `xtol=1e-12`. If a reused model meets either tolerance, the solver rebuilds to confirm it. Set any of these three options to `None` to disable that criterion.
+- **Callback.** Supply `callback(row)` to inspect each evaluated trial. Return `True` to stop early. The default is `None`.
 
-```powershell
+## Reading the result
+
+| Field | Meaning |
+|---|---|
+| `res.x`, `res.fun`, `res.rss` | Best point, residual vector, and RSS across all evaluations, including probes and rejected trials |
+| `res.center`, `res.center_fun`, `res.center_rss` | Final accepted center, its residual vector, and its RSS |
+| `res.nfev`, `res.njev`, `res.nit` | Residual evaluations, completed Jacobian builds, and evaluated trials |
+| `res.history` | One `Iteration` per evaluated trial, with model ID, use count, radius, rank, step length, reduction ratio, acceptance decision, center RSS, and best RSS |
+| `res.status`, `res.message` | Termination reason and explanation |
+
+If the solve ends during probing, the solver adds no trial record for that batch.
+
+**To check whether the requested accuracy was reached, use `res.rss <= target`.** The solver sets `res.success=True` for `target`, `gtol`, and `xtol`. Other termination states are `max_nfev`, `callback`, `min_radius`, and `numerical`.
+
+## Reproducing the examples
+
+```bash
 python -m pip install -e ".[test]"
 python -m pytest -q
 python -m examples.rosenbrock --uses 1
@@ -105,4 +166,6 @@ python -m examples.rosenbrock --uses 6
 python -m examples.rosenbrock --uses guarded
 ```
 
-示例默认 10 维，零初值，目标 RSS 为 1e-6。`--uses 1` 可作为关闭复用的对照。算法、伪代码、调参说明和实验见 [PDF](Report/ParaLSOpt.pdf) 与 [LaTeX 源码](Report/ParaLSOpt.tex)。在 `Report` 目录连续执行两次 `xelatex -halt-on-error ParaLSOpt.tex` 即可重建 PDF，需要含 ctex 和 Fandol 的 TeX 发行版。面向 AI 的诊断与调参流程见 [AGENTS.md](AGENTS.md)。
+The example defaults to ten dimensions, a zero starting point, and an RSS target of `1e-6`. Use `--uses 1` as a baseline with no model reuse.
+
+The [algorithm report](Report/ParaLSOpt.pdf) and its [LaTeX source](Report/ParaLSOpt.tex) cover the algorithm, pseudocode, parameter choices, and experiments in Chinese. To rebuild the PDF, run `xelatex -halt-on-error ParaLSOpt.tex` twice from the `Report` directory with a TeX distribution that includes ctex and the Fandol fonts. See [AGENTS.md](AGENTS.md) for maintenance and tuning guidance in Chinese.

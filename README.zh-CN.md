@@ -6,15 +6,9 @@
 
 ## 快速开始
 
-需要 Python 3.10 及以上和 NumPy 1.23 及以上。在项目根目录运行以下命令。已经安装 NumPy 时，可直接运行示例。
+需要 Python 3.10 及以上和 NumPy 1.23 及以上。
 
-```powershell
-python -m pip install -e .
-python -m examples.rosenbrock
-python -m examples.rosenbrock --dim 20 --workers 8 --target 1e-6
-```
-
-下面求解从零出发的 10 维 Rosenbrock 问题。返回 18 项原始残差，使局部模型能利用各分量的变化。
+下面求解从零出发的 10 维 Rosenbrock 问题。
 
 ```python
 import numpy as np
@@ -23,9 +17,24 @@ from paralsopt import least_squares
 def residual(x):
     return np.concatenate((10 * (x[1:] - x[:-1]**2), 1 - x[:-1]))
 
-res = least_squares(residual, np.zeros(10), target=1e-6, max_nfev=5000)
-print(res.status, res.rss, res.nfev, res.njev, res.nit)
-print(res.x)
+x0 = np.zeros(10)
+res = least_squares(         # res 保存求解结果和迭代记录
+    residual,                # 残差函数，求解器最小化各项残差的平方和（RSS）
+    x0,                      # 搜索起点
+    target=1e-6,             # 最佳 RSS 不高于此值时达标
+    max_nfev=5000,           # 残差函数的总调用上限，含初值、探测点和试步
+    bounds=(-10.0, np.inf),  # 每个参数的下界为 -10，无上界
+    workers=4,               # 重建雅可比矩阵时，最多用 4 个线程并行计算探测点
+)
+
+print(res.status)  # 停止原因，例如 "target" 表示已达标
+print(res.x)       # 所有已评估点中 RSS 最小的参数向量
+print(
+    res.rss,   # res.x 处的残差平方和
+    res.nfev,  # 残差函数的实际调用总数
+    res.njev,  # 成功构建雅可比矩阵的次数，含首次建模
+    res.nit,   # 实际评估的试步次数，含被拒绝的试步
+)
 ```
 
 `x0` 是非空一维数组。`fun` 接收原始单位的参数副本，返回有限实标量或固定长度的一维残差。直接返回目标函数 `Phi` 会使求解器最小化 `Phi**2`。仅有非负目标值时，可返回 `sqrt(2*Phi)`，此时 `RSS=2*Phi`，Jacobian 秩最多为 1。输入形状错误、非有限残差和模型异常会中断求解并抛出异常。

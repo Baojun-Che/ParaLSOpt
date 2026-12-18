@@ -10,15 +10,9 @@ By default, the solver uses forward differences along the coordinate axes, a Gau
 
 ## Quick start
 
-ParaLSOpt requires Python 3.10 or later and NumPy 1.23 or later. Run these commands from the repository root. If NumPy is already installed, you can run the examples directly.
+ParaLSOpt requires Python 3.10 or later and NumPy 1.23 or later.
 
-```bash
-python -m pip install -e .
-python -m examples.rosenbrock
-python -m examples.rosenbrock --dim 20 --workers 8 --target 1e-6
-```
-
-This example solves the 10-dimensional Rosenbrock problem from the origin. Returning all 18 residuals lets the solver model how each component changes.
+This example solves the 10-dimensional Rosenbrock problem from the origin.
 
 ```python
 import numpy as np
@@ -27,9 +21,24 @@ from paralsopt import least_squares
 def residual(x):
     return np.concatenate((10 * (x[1:] - x[:-1]**2), 1 - x[:-1]))
 
-res = least_squares(residual, np.zeros(10), target=1e-6, max_nfev=5000)
-print(res.status, res.rss, res.nfev, res.njev, res.nit)
-print(res.x)
+x0 = np.zeros(10)
+res = least_squares(  # res holds the solution and iteration history.
+    residual,                # Minimize the residual sum of squares (RSS).
+    x0,                      # Starting point
+    target=1e-6,             # Stop when the best RSS is at or below this value.
+    max_nfev=5000,           # Call budget including the start, probes, and trials
+    bounds=(-10.0, np.inf),  # Each parameter has a lower bound of -10 and no upper bound.
+    workers=4,               # Use up to 4 threads for probes during each Jacobian build.
+)
+
+print(res.status)  # Reason for stopping, e.g. "target" means the RSS target was met.
+print(res.x)       # Parameter vector with the lowest RSS among all evaluated points
+print(
+    res.rss,   # Residual sum of squares at res.x
+    res.nfev,  # Total number of residual evaluations
+    res.njev,  # Completed Jacobian builds, including the first
+    res.nit,   # Evaluated trial steps, including rejected steps
+)
 ```
 
 Pass a nonempty one-dimensional array as `x0`. The solver passes `fun` a copy of the parameters in their original units. Return a finite real scalar or a one-dimensional vector of finite real residuals with a fixed length. Invalid shapes, nonfinite residuals, and exceptions from `fun` interrupt the solve.

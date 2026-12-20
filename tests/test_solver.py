@@ -173,10 +173,25 @@ def test_rejected_trial_changes_the_next_direction():
 def test_flat_rejected_secant_is_rebuilt_before_stationarity():
     # r(0) = r(0.5) but the fresh derivative at zero is nonzero.
     result = least_squares(lambda x: 1 - 2*x + 4*x**2, [0], diff_step=0.25,
-                           max_nfev=5, trust_region=HALF_UNIT)
-    assert result.njev == 2 and result.nit == 2
+                           max_nfev=4, trust_region=HALF_UNIT)
+    assert result.nfev == 4 and result.njev == 2 and result.nit == 2
     assert result.history[-1].accepted
     assert result.center_rss == pytest.approx(0.75**2)
+
+
+@pytest.mark.parametrize("jac, probes", [("fd", 2), ("uki1", 3), ("uki2", 4), ("rotated", 6)])
+def test_rejected_steps_only_resample_random_probes(jac, probes):
+    calls = []
+
+    def residual(x):
+        calls.append(x)
+        return 1 + x + 100*x**2
+
+    tr = TrustRegionOptions(initial_radius=0.5, min_radius=0.1)
+    result = least_squares(residual, [0, 0], jac=jac, diff_step=0.001,
+                           max_rejections=1, workers=2, trust_region=tr)
+    assert result.status == "min_radius" and result.nit == result.njev == 3
+    assert result.nfev == len(calls) == 1 + probes + result.nit
 
 
 def test_stationary_nonzero_residual_does_not_claim_target():

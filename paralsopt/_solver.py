@@ -104,7 +104,8 @@ def least_squares(
     See Result.reuse_decisions for the checks. In all modes,
     max_rejections consecutive failures trigger rebuilding. Only probe
     batches use workers threads. seed controls the random sampling methods.
-    max_nfev includes every residual evaluation, even partial batches.
+    At an unchanged center, fd, uki1 and uki2 reuse the last probe residuals.
+    max_nfev counts actual residual evaluations, including partial batches.
 
     target is a sum of squares, gtol tests the projected gradient, and xtol tests
     step size relative to 1 + norm(z). None disables an individual test.
@@ -144,6 +145,7 @@ def least_squares(
     decisions = []
     pending = None
     anchor = None
+    values = None
     njev = uses = rejections = 0
     ev = Evaluator(fun, workers, max_nfev)
 
@@ -187,7 +189,9 @@ def least_squares(
                         return finish("numerical")
                     if not np.isfinite(points).all():
                         return finish("numerical")
-                values = ev.probes(points)
+                # Fixed probes depend on the center, not the trust radius.
+                if values is None or jac not in ("fd", "uki1", "uki2"):
+                    values = ev.probes(points)
                 if hit():
                     return finish("target")
                 if len(values) < len(points):
@@ -269,6 +273,7 @@ def least_squares(
             delta_r = trial_r - r
             if accepted:
                 x, r, rss = trial, trial_r, trial_rss
+                values = None
                 rejections = 0
             else:
                 rejections += 1
